@@ -1,0 +1,22 @@
+{
+  "working": "Working...",
+  "done": "Done",
+  "erase_warning": "All data on {disk} will be erased. Click again.",
+  "starting": "Starting...",
+  "drive": "USB drive",
+  "no_drive": "No USB drive found",
+  "mount": "Mount",
+  "eject": "Eject",
+  "refresh": "Refresh",
+  "format": "Format",
+  "label": "Label",
+  "confirm": "Confirm",
+  "flash_title": "Flash ISO / IMG",
+  "choose": "Choose ISO / IMG...",
+  "confirm_flash": "Confirm flash",
+  "flash": "Flash",
+  "last_flash": "Last flash:",
+  "name": "USB Tool",
+  "description": "Mount, eject, format and flash USB drives",
+  "tab": "USB"
+}

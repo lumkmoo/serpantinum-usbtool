@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "id": "lumkmoo.usbtool",
+  "name": "@name",
+  "version": "1.0.0",
+  "description": "@description",
+  "api": 1,
+  "permissions": [
+    "exec"
+  ],
+  "contributes": {
+    "quickActions": [
+      {
+        "id": "usb",
+        "name": "@tab",
+        "icon": "󰕓",
+        "file": "UsbTab.qml"
+      }
+    ]
+  },
+  "authors": [
+    "lumkmoo"
+  ],
+  "license": "MIT",
+  "i18n": "i18n",
+  "serpantinum": ">=2.8.0"
+}
