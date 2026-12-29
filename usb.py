@@ -12,6 +12,15 @@ def pkexec():
     return wrapper if os.path.exists(wrapper) else shutil.which("pkexec")
 
 
+def message(key, text, arg=""):
+    """A message the tab can translate: its key, the English text and one value."""
+    return json.dumps({"key": key, "text": text, "arg": arg})
+
+
+def fail(key, text, arg=""):
+    sys.exit(message(key, text, arg))
+
+
 def walk(node):
     yield node
     for child in node.get("children") or []:
@@ -43,15 +52,31 @@ def find(path, ident=None):
     for d in disks():
         if d["path"] == path:
             if ident and ident != f"{d['size']}:{d['model']}":
-                sys.exit("The drive changed. Refresh and select it again.")
+                fail("changed", "The drive changed. Refresh and select it again.")
             return d
-    sys.exit("Not a removable USB disk: " + path)
+    fail("not_usb", "Not a removable USB disk: {x}", path)
 
 
 def run(*argv):
     p = subprocess.run(argv, capture_output=True, text=True)
     if p.returncode:
-        sys.exit(p.stderr.strip() or "Command failed")
+        error = p.stderr.strip()
+        if re.search("busy", error, re.I):
+            fail("in_use", "The drive is in use.")
+        if "NotAuthorized" in error or "Not authorized" in error:
+            fail("not_allowed", "Permission was refused.")
+        last = error.splitlines()[-1] if error else argv[0]
+        fail("failed", "Failed: {x}", re.sub(r"^.*GDBus\.Error:[\w.]+:\s*", "", last))
+
+
+def mount(dev):
+    usable = [p for p in find(dev)["parts"] if p["fs"] not in ("swap", "crypto_LUKS")]
+    if not usable:
+        fail("no_fs", "The drive has no file system to mount. Format it first.")
+    for p in usable:
+        if not p["mounted"]:
+            run("udisksctl", "mount", "-b", p["path"])
+    print(message("mounted", "Mounted at {x}", ", ".join(find(dev)["mounts"])))
 
 
 def unmount(d):
@@ -73,7 +98,7 @@ def pick(result):
     last = read_pick(result).get("iso", "")
     folder = os.path.dirname(last) or os.path.expanduser("~")
     if not shutil.which("ski"):
-        save(result, iso=last, error="ski not found", stamp=time.time())
+        save(result, iso=last, error=message("no_program", "Missing program: {x}", "ski"), stamp=time.time())
         return
     p = subprocess.run(
         ["ski", "--chooser", "--mode", "open", "--title", "Choose ISO / IMG",
@@ -92,25 +117,35 @@ def save(status, **data):
     os.replace(status + ".tmp", status)
 
 
-def flash(dev, image, status, ident):
+def flash(dev, image, status, ident, job):
     lock = open(status + ".lock", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         sys.exit(0)  # another flash is already running
+
+    def report(state, percent, text):
+        save(status, job=int(job), state=state, percent=percent, message=text)
+
     try:
+        # written first, so the tab never mistakes an older result for this job
+        report("running", 0, message("starting", "Starting..."))
         d = find(dev, ident)
         info = os.stat(image)
         if not stat.S_ISREG(info.st_mode) or not os.access(image, os.R_OK):
-            sys.exit("Cannot read image file")
+            fail("bad_image", "Cannot read the image file.")
         if info.st_size > d["size"]:
-            sys.exit("Image is larger than the drive")
-        save(status, state="running", percent=0, message="Waiting for password...")
+            fail("too_big", "The image is larger than the drive.")
+        elevate, dd = pkexec(), shutil.which("dd")
+        for name, path in (("pkexec", elevate), ("dd", dd)):
+            if not path:
+                fail("no_program", "Missing program: {x}", name)
+        report("running", 0, message("password", "Waiting for password..."))
         unmount(d)
         find(dev, ident)  # check again right before writing
         p = subprocess.Popen(
-            [pkexec(), shutil.which("dd"), "if=" + os.path.abspath(image),
-             "of=" + dev, "bs=4M", "oflag=direct", "conv=fsync", "status=progress"],
+            [elevate, dd, "if=" + os.path.abspath(image),
+             "of=" + dev, "bs=4M", "oflag=direct", "conv=fsync,nocreat", "status=progress"],
             stderr=subprocess.PIPE)
         buf, tail = b"", ""
         while chunk := p.stderr.read1(4096):
@@ -123,13 +158,14 @@ def flash(dev, image, status, ident):
                 m = re.match(r"(\d+) bytes", text)
                 if m:
                     pct = min(99, int(m[1]) * 100 // max(info.st_size, 1))
-                    save(status, state="running", percent=pct, message="Writing...")
+                    report("running", pct, message("writing", "Writing..."))
         if p.wait():
-            reason = "Password dialog closed" if p.returncode == 126 else tail or "dd failed"
-            sys.exit(f"{reason} (code {p.returncode})")
-        save(status, state="done", percent=100, message="Done. Safe to eject.")
+            if p.returncode == 126:
+                fail("cancelled", "The password dialog was closed.")
+            fail("failed", "Failed: {x}", f"{tail or 'dd'} (code {p.returncode})")
+        report("done", 100, message("flashed", "Done. Safe to eject."))
     except (Exception, SystemExit) as e:
-        save(status, state="error", percent=0, message=str(e))
+        report("error", 0, str(e))
 
 
 def read_status(status):
@@ -142,7 +178,7 @@ def read_status(status):
         with open(status + ".lock", "a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                data = {"state": "error", "message": "Flash was interrupted"}
+                data.update(state="error", message=message("interrupted", "Flash was interrupted."))
             except OSError:
                 pass
     return data
@@ -155,16 +191,14 @@ def main():
     elif cmd == "pick":
         pick(args[0])
     elif cmd == "mount":
-        for p in find(args[0])["parts"]:
-            if not p["mounted"] and p["fs"] not in ("swap", "crypto_LUKS"):
-                run("udisksctl", "mount", "-b", p["path"])
+        mount(args[0])
     elif cmd == "eject":
         unmount(find(args[0]))
         run("udisksctl", "power-off", "-b", args[0])
     elif cmd == "format":
         dev, fs, label, ident = args
         if fs not in ("vfat", "exfat", "ext4") or not re.fullmatch(r"[A-Za-z0-9_-]{0,11}", label):
-            sys.exit("Label: up to 11 of A-Z 0-9 _ -")
+            fail("bad_label", "Label: up to 11 of A-Z 0-9 _ -")
         unmount(find(dev, ident))
         options = "{'label': <'%s'>}" % label if label else "{}"
         run("gdbus", "call", "--system", "--timeout", "600",
@@ -181,4 +215,4 @@ if __name__ == "__main__":
     try:
         main()
     except FileNotFoundError as e:
-        sys.exit(f"Missing program: {e.filename}")
+        fail("no_program", "Missing program: {x}", e.filename)

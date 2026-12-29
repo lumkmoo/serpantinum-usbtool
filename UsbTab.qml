@@ -17,12 +17,17 @@ QuickActionTab {
     property var job: ({ state: "idle" })
     property string confirming: ""
     property bool busy: false
+    property bool failed: false
+    property bool polled: false
+    property real jobId: 0
+
+    readonly property bool allowed: plugin ? plugin.permissions.has("exec") : false
     property bool picking: false
     property real pickStamp: 0
 
     readonly property var disk: disks[diskIndex] || null
     readonly property bool flashing: job.state === "running"
-    readonly property bool ready: disk !== null && !busy && !flashing
+    readonly property bool ready: allowed && polled && disk !== null && !busy && !flashing
     readonly property string script: plugin ? plugin.path + "/usb.py" : ""
     readonly property string statusFile: plugin ? plugin.runDir + "/flash.json" : ""
     readonly property string pickFile: plugin ? plugin.runDir + "/pick.json" : ""
@@ -33,14 +38,29 @@ QuickActionTab {
         return plugin ? plugin.t(key, fallback) : fallback;
     }
 
+    // Helper messages arrive as {key, text, arg}; anything else is shown as it is.
+    function say(raw) {
+        try {
+            const m = JSON.parse(raw);
+            return tr(m.key, m.text).replace("{x}", m.arg);
+        } catch (e) {
+            return raw || "";
+        }
+    }
+
+    function show(text, isError) {
+        message = text;
+        failed = isError === true;
+    }
+
     function call(args, done) {
         return plugin.exec(["python3", script].concat(args), done);
     }
 
     function refresh() {
-        if (!plugin) return;
+        if (!allowed) return;
         call(["list"], (code, out, err) => {
-            if (code !== 0) { message = err || "python3 not found"; return; }
+            if (code !== 0) { show(say(err.trim()) || tr("no_python", "python3 not found"), true); return; }
             const data = JSON.parse(out);
             const oldDisk = disk ? disk.path : "";
             if (JSON.stringify(data.disks) !== JSON.stringify(disks)) {
@@ -53,63 +73,91 @@ QuickActionTab {
     }
 
     function poll() {
-        if (!plugin) return;
+        if (!allowed) return;
         call(["status", statusFile, pickFile], (code, out) => {
             if (code !== 0) return;
             const data = JSON.parse(out);
-            const finished = root.flashing && data.job.state !== "running";
-            job = data.job;
+            let next = data.job;
+            if (jobId > (next.id || next.job || 0)) {
+                if (Date.now() - jobId < 30000) // the helper has not written yet
+                    next = { state: "running", percent: 0, message: "" };
+                else if (root.flashing)
+                    next = { state: "error", message: tr("not_started", "The flash did not start.") };
+            }
+            const finished = root.flashing && next.state !== "running";
+            job = next;
+            polled = true;
             if (finished) refresh();
             if ((data.pick.stamp || 0) !== pickStamp) {
                 pickStamp = data.pick.stamp || 0;
                 picking = false;
+                if (data.pick.error) show(say(data.pick.error), true);
             }
-            if (data.pick.error) message = data.pick.error;
             if ((data.pick.iso || "") !== iso) {
                 iso = data.pick.iso || "";
                 confirming = "";
-                message = "";
+                show("");
             }
         });
     }
 
     // Ski runs on its own, so the choice survives the panel closing.
     function chooseIso() {
-        if (!plugin.permissions.has("exec")) return;
+        if (!allowed) return;
         picking = true;
         Quickshell.execDetached(["python3", script, "pick", pickFile]);
     }
 
     function action(args) {
         confirming = "";
-        message = tr("working", "Working...");
-        busy = call(args, (code, out, err) => {
+        show(tr("working", "Working..."));
+        busy = true;
+        const started = call(args, (code, out, err) => {
             busy = false;
-            message = code === 0 ? tr("done", "Done") : err.trim();
+            if (code !== 0) show(say(err.trim()), true);
+            else show(out.trim() ? say(out.trim()) : tr("done", "Done"));
             refresh();
         });
+        if (!started) {
+            busy = false;
+            show(tr("no_permission", "Turn on the Run programs permission for USB Tool."), true);
+        }
     }
 
-    // Destructive actions need a second click.
-    function confirm(kind) {
-        if (confirming !== kind) {
-            confirming = kind;
-            message = tr("erase_warning", "All data on {disk} will be erased. Click again.").replace("{disk}", disk.path);
-            refresh(); // clears the confirmation if the drives changed
-            return;
-        }
+    // Destructive actions are armed here and run only from the red button.
+    function ask(kind) {
+        confirming = kind;
+        show("");
+        refresh(); // cancels the confirmation if the drives changed
+    }
+
+    function erase() {
+        const kind = confirming;
         confirming = "";
-        message = "";
+        if (!ready) return;
         if (kind === "format") {
             action(["format", disk.path, ["vfat", "exfat", "ext4"][fsIndex], label.text, ident]);
-        } else if (plugin.permissions.has("exec")) {
-            job = { state: "running", percent: 0, message: tr("starting", "Starting...") };
-            Quickshell.execDetached(["python3", script, "flash", disk.path, iso, statusFile, ident]);
+        } else if (iso !== "") {
+            jobId = Date.now();
+            plugin.setSetting("job", jobId);
+            job = { state: "running", percent: 0, message: "" };
+            Quickshell.execDetached(["python3", script, "flash", disk.path, iso, statusFile, ident, String(jobId)]);
         }
     }
 
-    onActiveChanged: if (active) { refresh(); poll(); }
-    onPluginChanged: if (active) { refresh(); poll(); }
+    function load() {
+        if (!plugin) return;
+        jobId = plugin.setting("job", 0);
+        refresh();
+        poll();
+    }
+
+    onActiveChanged: {
+        if (active) load();
+        else confirming = "";
+    }
+    onPluginChanged: if (active) load()
+    onConfirmingChanged: if (confirming !== "") Qt.callLater(() => flick.contentY = Math.max(0, flick.contentHeight - flick.height))
 
     Timer {
         interval: 1500
@@ -119,6 +167,7 @@ QuickActionTab {
     }
 
     Flickable {
+        id: flick
         anchors.fill: parent
         anchors.margins: plugin.s(12)
         contentHeight: column.implicitHeight
@@ -130,7 +179,11 @@ QuickActionTab {
             spacing: plugin.s(8)
 
             PluginText {
-                text: root.disk ? root.tr("drive", "USB drive") : root.tr("no_drive", "No USB drive found")
+                width: parent.width
+                wrapMode: Text.WordWrap
+                color: root.allowed ? plugin.theme.text : plugin.theme.red
+                text: !root.allowed ? root.tr("no_permission", "Turn on the Run programs permission for USB Tool.")
+                    : root.disk ? root.tr("drive", "USB drive") : root.tr("no_drive", "No USB drive found")
                 font.bold: true
             }
 
@@ -169,9 +222,9 @@ QuickActionTab {
                     placeholderText: root.tr("label", "Label")
                 }
                 PluginButton {
-                    text: root.confirming === "format" ? root.tr("confirm", "Confirm") : root.tr("format", "Format")
+                    text: root.tr("format", "Format")
                     enabled: root.ready
-                    onClicked: root.confirm("format")
+                    onClicked: root.ask("format")
                 }
             }
 
@@ -185,16 +238,17 @@ QuickActionTab {
             }
 
             PluginButton {
-                text: root.confirming === "flash" ? root.tr("confirm_flash", "Confirm flash") : root.tr("flash", "Flash")
+                text: root.tr("flash", "Flash")
                 enabled: root.ready && root.iso !== ""
-                onClicked: root.confirm("flash")
+                onClicked: root.ask("flash")
             }
 
             PluginText {
                 width: parent.width
                 wrapMode: Text.WordWrap
                 textFormat: Text.PlainText
-                text: root.flashing ? root.job.message + " " + root.job.percent + "%" : root.message
+                color: !root.flashing && root.failed ? plugin.theme.red : plugin.theme.text
+                text: root.flashing ? (root.say(root.job.message) || root.tr("starting", "Starting...")) + " " + root.job.percent + "%" : root.message
             }
 
             PluginText {
@@ -202,8 +256,38 @@ QuickActionTab {
                 wrapMode: Text.WordWrap
                 textFormat: Text.PlainText
                 visible: root.job.state === "done" || root.job.state === "error"
-                text: root.tr("last_flash", "Last flash:") + " " + (root.job.message || "")
+                color: root.job.state === "error" ? plugin.theme.red : plugin.theme.text
+                text: root.tr("last_flash", "Last flash:") + " " + root.say(root.job.message)
             }
+
+            Column {
+                width: parent.width
+                spacing: plugin.s(8)
+                visible: root.confirming !== "" && root.ready
+
+                PluginText {
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    color: plugin.theme.red
+                    font.bold: true
+                    text: !root.disk ? "" : root.tr("erase_warning", "All data on {x} will be erased.").replace("{x}",
+                        root.disk.model + " " + (root.disk.size / 1e9).toFixed(1) + " GB (" + root.disk.path + ")")
+                }
+
+                Row {
+                    spacing: plugin.s(8)
+                    PluginButton {
+                        text: root.confirming === "format" ? root.tr("erase_format", "Erase and format")
+                            : root.tr("erase_flash", "Erase and flash")
+                        accentColor: plugin.theme.red
+                        textColor: plugin.theme.base
+                        onClicked: root.erase()
+                    }
+                    PluginButton { text: root.tr("cancel", "Cancel"); onClicked: root.confirming = "" }
+                }
+            }
+
         }
     }
 }
