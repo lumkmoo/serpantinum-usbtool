@@ -5,7 +5,7 @@ import qs.sdk
 QuickActionTab {
     id: root
 
-    property real preferredExtraLength: plugin ? plugin.s(220) : 220
+    property real preferredExtraLength: s(220)
     // The panel stays open while this is true.
     readonly property bool hasHoveredPopup: diskBox.isOpen || diskBox.popupHovered
         || fsBox.isOpen || fsBox.popupHovered
@@ -33,6 +33,15 @@ QuickActionTab {
     readonly property string pickFile: plugin ? plugin.runDir + "/pick.json" : ""
 
     readonly property string ident: disk ? disk.size + ":" + disk.model : ""
+
+    // Bindings can still run after the plugin object is gone.
+    function s(value) {
+        return plugin ? plugin.s(value) : value;
+    }
+
+    function themed(name) {
+        return plugin ? plugin.theme[name] : "transparent";
+    }
 
     function tr(key, fallback) {
         return plugin ? plugin.t(key, fallback) : fallback;
@@ -169,19 +178,19 @@ QuickActionTab {
     Flickable {
         id: flick
         anchors.fill: parent
-        anchors.margins: plugin.s(12)
+        anchors.margins: root.s(12)
         contentHeight: column.implicitHeight
         clip: true
 
         Column {
             id: column
             width: parent.width
-            spacing: plugin.s(8)
+            spacing: root.s(8)
 
             PluginText {
                 width: parent.width
                 wrapMode: Text.WordWrap
-                color: root.allowed ? plugin.theme.text : plugin.theme.red
+                color: root.allowed ? root.themed("text") : root.themed("red")
                 text: !root.allowed ? root.tr("no_permission", "Turn on the Run programs permission for USB Tool.")
                     : root.disk ? root.tr("drive", "USB drive") : root.tr("no_drive", "No USB drive found")
                 font.bold: true
@@ -197,7 +206,7 @@ QuickActionTab {
             }
 
             Row {
-                spacing: plugin.s(8)
+                spacing: root.s(8)
                 PluginButton { text: root.tr("mount", "Mount"); enabled: root.ready; onClicked: root.action(["mount", root.disk.path]) }
                 PluginButton { text: root.tr("eject", "Eject"); enabled: root.ready; onClicked: root.action(["eject", root.disk.path]) }
                 PluginButton { text: root.tr("refresh", "Refresh"); enabled: !root.busy; onClicked: root.refresh() }
@@ -207,18 +216,18 @@ QuickActionTab {
 
             Flow {
                 width: parent.width
-                spacing: plugin.s(8)
+                spacing: root.s(8)
                 z: 2
                 PluginDropdown {
                     id: fsBox
-                    width: plugin.s(100)
+                    width: root.s(100)
                     options: ["FAT32", "exFAT", "ext4"]
                     currentIndex: root.fsIndex
                     onValueChanged: index => { root.fsIndex = index; root.confirming = ""; }
                 }
                 PluginInput {
                     id: label
-                    width: plugin.s(120)
+                    width: root.s(120)
                     placeholderText: root.tr("label", "Label")
                 }
                 PluginButton {
@@ -247,7 +256,7 @@ QuickActionTab {
                 width: parent.width
                 wrapMode: Text.WordWrap
                 textFormat: Text.PlainText
-                color: !root.flashing && root.failed ? plugin.theme.red : plugin.theme.text
+                color: !root.flashing && root.failed ? root.themed("red") : root.themed("text")
                 text: root.flashing ? (root.say(root.job.message) || root.tr("starting", "Starting...")) + " " + root.job.percent + "%" : root.message
             }
 
@@ -256,32 +265,32 @@ QuickActionTab {
                 wrapMode: Text.WordWrap
                 textFormat: Text.PlainText
                 visible: root.job.state === "done" || root.job.state === "error"
-                color: root.job.state === "error" ? plugin.theme.red : plugin.theme.text
+                color: root.job.state === "error" ? root.themed("red") : root.themed("text")
                 text: root.tr("last_flash", "Last flash:") + " " + root.say(root.job.message)
             }
 
             Column {
                 width: parent.width
-                spacing: plugin.s(8)
+                spacing: root.s(8)
                 visible: root.confirming !== "" && root.ready
 
                 PluginText {
                     width: parent.width
                     wrapMode: Text.WordWrap
                     textFormat: Text.PlainText
-                    color: plugin.theme.red
+                    color: root.themed("red")
                     font.bold: true
                     text: !root.disk ? "" : root.tr("erase_warning", "All data on {x} will be erased.").replace("{x}",
                         root.disk.model + " " + (root.disk.size / 1e9).toFixed(1) + " GB (" + root.disk.path + ")")
                 }
 
                 Row {
-                    spacing: plugin.s(8)
+                    spacing: root.s(8)
                     PluginButton {
                         text: root.confirming === "format" ? root.tr("erase_format", "Erase and format")
                             : root.tr("erase_flash", "Erase and flash")
-                        accentColor: plugin.theme.red
-                        textColor: plugin.theme.base
+                        accentColor: root.themed("red")
+                        textColor: root.themed("base")
                         onClicked: root.erase()
                     }
                     PluginButton { text: root.tr("cancel", "Cancel"); onClicked: root.confirming = "" }
